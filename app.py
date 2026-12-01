@@ -2,12 +2,7 @@
 from flask import Flask, jsonify
 import os
 
-# Temporary controlled rollback test
-if os.getenv("APP_ENV") == "production":
-    raise RuntimeError("Intentional deployment failure for rollback testing")
-
 app = Flask(__name__)
-
 
 @app.route("/")
 def home():
