@@ -15,7 +15,7 @@ def test_home_response():
 
         assert data["application"] == "AWS CI/CD Pipeline"
         assert data["status"] == "running"
-        assert data["version"] == "1.0.0"
+        assert data["version"] == "1.0.1"
 
 
 def test_health_status_code():
