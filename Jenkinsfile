@@ -1,19 +1,22 @@
+
 pipeline {
     agent any
 
     options {
-        skipDefaultCheckout(true)
         timestamps()
         disableConcurrentBuilds()
+        skipDefaultCheckout()
     }
 
     environment {
-        APP_DIR = '/opt/cicd-app'
-        BACKUP_DIR = '/opt/cicd-backups'
-        HEALTH_URL = 'http://127.0.0.1/health'
+        DEPLOY_HOST = '10.0.10.198'
+        DEPLOY_USER = 'ec2-user'
+        SSH_KEY = '/var/lib/jenkins/.ssh/id_ed25519'
+        HEALTH_URL = 'http://10.0.10.198/health'
     }
 
     stages {
+
         stage('Checkout') {
             steps {
                 git branch: 'Master',
@@ -24,6 +27,7 @@ pipeline {
         stage('Build') {
             steps {
                 sh '''
+                    set -eu
                     rm -rf .venv
                     python3.12 -m venv .venv
                     .venv/bin/python -m pip install -r requirements.txt
@@ -40,21 +44,22 @@ pipeline {
             }
         }
 
-        stage('Backup') {
+        stage('Transfer Application') {
             steps {
                 sh '''
                     set -eu
 
-                    BACKUP="$BACKUP_DIR/build-$BUILD_NUMBER"
+                    ssh -i "$SSH_KEY" \
+                        -o BatchMode=yes \
+                        -o StrictHostKeyChecking=yes \
+                        "$DEPLOY_USER@$DEPLOY_HOST" \
+                        "mkdir -p /opt/flask-app/backups/staging-$BUILD_NUMBER"
 
-                    mkdir "$BACKUP"
-
-                    cp -a "$APP_DIR/." "$BACKUP/"
-
-                    test -f "$BACKUP/app.py"
-                    test -x "$BACKUP/venv/bin/gunicorn"
-
-                    echo "Application backup completed"
+                    scp -i "$SSH_KEY" \
+                        -o BatchMode=yes \
+                        -o StrictHostKeyChecking=yes \
+                        app.py requirements.txt \
+                        "$DEPLOY_USER@$DEPLOY_HOST:/opt/flask-app/backups/staging-$BUILD_NUMBER/"
                 '''
             }
         }
@@ -64,12 +69,25 @@ pipeline {
                 sh '''
                     set -eu
 
-                    BACKUP="$BACKUP_DIR/build-$BUILD_NUMBER"
+                    ssh -i "$SSH_KEY" \
+                        -o BatchMode=yes \
+                        -o StrictHostKeyChecking=yes \
+                        "$DEPLOY_USER@$DEPLOY_HOST" \
+                        "bash -s -- $BUILD_NUMBER" <<'REMOTE'
+
+                    set -eu
+
+                    BUILD="$1"
+                    APP_DIR="/opt/flask-app/source"
+                    VENV="/opt/flask-app/venv312"
+                    BACKUP="/opt/flask-app/backups/build-$BUILD"
+                    STAGING="/opt/flask-app/backups/staging-$BUILD"
 
                     health_check() {
                         for attempt in $(seq 1 15); do
-                            if curl -fsS --max-time 5 "$HEALTH_URL" |
-                                python3.12 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("status") != "healthy")'
+                            if curl -fsS --max-time 5 \
+                                http://127.0.0.1/health |
+                                "$VENV/bin/python" -c 'import json,sys; sys.exit(json.load(sys.stdin).get("status") != "healthy")'
                             then
                                 return 0
                             fi
@@ -78,43 +96,68 @@ pipeline {
                         return 1
                     }
 
+                    mkdir "$BACKUP"
+
+                    cp -p "$APP_DIR/app.py" "$BACKUP/"
+                    cp -p "$APP_DIR/requirements.txt" "$BACKUP/"
+
+                    echo "Application backup completed"
+
+                    if ! cmp -s "$STAGING/requirements.txt" "$APP_DIR/requirements.txt"; then
+                        echo "Dependency changes require a separate deployment procedure."
+                        exit 1
+                    fi
+
+                    deploy() {
+                        "$VENV/bin/python" -m pip check || return 1
+
+                        install -m 644 "$STAGING/app.py" \
+                            "$APP_DIR/app.py" || return 1
+
+                        sudo -n systemctl restart flask-app.service || return 1
+
+                        health_check || return 1
+                    }
+
                     rollback() {
-                        echo "Deployment failed. Starting rollback."
+                        echo "Starting rollback"
 
-                        rm -rf "$APP_DIR/venv"
-                        cp -a "$BACKUP/." "$APP_DIR/" || return 1
+                        cp -p "$BACKUP/app.py" "$APP_DIR/" || return 1
+                        cp -p "$BACKUP/requirements.txt" "$APP_DIR/" || return 1
 
-                        sudo -n /usr/bin/systemctl restart cicd-app.service || return 1
+                        sudo -n systemctl restart flask-app.service || return 1
 
                         health_check || return 1
 
                         echo "Rollback completed successfully"
                     }
 
-                    deploy() {
-                        install -m 644 app.py "$APP_DIR/app.py" || return 1
-                        install -m 644 requirements.txt "$APP_DIR/requirements.txt" || return 1
-
-                        rm -rf "$APP_DIR/venv" || return 1
-                        python3.12 -m venv "$APP_DIR/venv" || return 1
-
-                        "$APP_DIR/venv/bin/python" -m pip install -r "$APP_DIR/requirements.txt" || return 1
-
-                        "$APP_DIR/venv/bin/python" -m pip check || return 1
-
-                        sudo -n /usr/bin/systemctl restart cicd-app.service || return 1
-
-                        health_check || return 1
-                    }
-
                     if deploy; then
                         echo "Deployment successful"
                     else
                         if ! rollback; then
-                            echo "CRITICAL: Rollback failed. Manual recovery required."
+                            echo "CRITICAL: Rollback failed"
                         fi
                         exit 1
                     fi
+
+REMOTE
+                '''
+            }
+        }
+
+        stage('Final Health Check') {
+            steps {
+                sh '''
+                    set -eu
+
+                    curl -fsS --max-time 10 "$HEALTH_URL" |
+                        .venv/bin/python -c 'import json,sys; sys.exit(json.load(sys.stdin).get("status") != "healthy")'
+
+                    echo "Application is healthy"
+
+                    curl -fsS --max-time 10 \
+                        "http://$DEPLOY_HOST/"
                 '''
             }
         }
@@ -123,7 +166,7 @@ pipeline {
     post {
         always {
             junit testResults: 'test-results.xml',
-                  allowEmptyResults: true
+                allowEmptyResults: true
         }
 
         success {
