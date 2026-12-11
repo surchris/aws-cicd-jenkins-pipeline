@@ -19,7 +19,7 @@ pipeline {
 
         stage('Checkout') {
             steps {
-                git branch: 'Master',
+                git branch: 'feature/rollback-testing',
                     url: 'https://github.com/surchris/aws-cicd-jenkins-pipeline.git'
             }
         }
@@ -39,7 +39,7 @@ pipeline {
         stage('Test') {
             steps {
                 sh '''
-                    .venv/bin/python -m pytest -v --junitxml=test-results.xml
+                    APP_ENV=development .venv/bin/python -m pytest -v --junitxml=test-results.xml
                 '''
             }
         }
