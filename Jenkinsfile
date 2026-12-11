@@ -83,18 +83,24 @@ pipeline {
                     BACKUP="/opt/flask-app/backups/build-$BUILD"
                     STAGING="/opt/flask-app/backups/staging-$BUILD"
 
-                    health_check() {
-                        for attempt in $(seq 1 15); do
-                            if curl -fsS --max-time 5 \
-                                http://127.0.0.1/health |
-                                "$VENV/bin/python" -c 'import json,sys; sys.exit(json.load(sys.stdin).get("status") != "healthy")'
-                            then
-                                return 0
-                            fi
-                            sleep 2
-                        done
-                        return 1
-                    }
+                   health_check() {
+    for attempt in $(seq 1 15); do
+        echo "Health check attempt $attempt/15"
+
+        if response=$(curl -fsS --max-time 5 http://127.0.0.1/health 2>/dev/null); then
+            if printf '%s' "$response" | "$VENV/bin/python" -c 'import json,sys; sys.exit(json.load(sys.stdin).get("status") != "healthy")' 2>/dev/null; then
+                echo "Health check passed"
+                return 0
+            fi
+        fi
+
+        echo "Application not ready. Retrying..."
+        sleep 2
+    done
+
+    echo "Health check failed after 15 attempts"
+    return 1
+}
 
                     mkdir "$BACKUP"
 
