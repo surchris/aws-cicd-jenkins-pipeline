@@ -18,8 +18,7 @@ pipeline {
         SSH_KEY = '/var/lib/jenkins/.ssh/id_ed25519'
         HEALTH_URL = 'http://10.0.10.198/health'
     }
-    }
-
+    
     stages {
 
         stage('Checkout') {
