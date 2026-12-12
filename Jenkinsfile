@@ -8,11 +8,16 @@ pipeline {
         skipDefaultCheckout()
     }
 
+    triggers {
+        pollSCM('H/2 * * * *')
+    }
+
     environment {
         DEPLOY_HOST = '10.0.10.198'
         DEPLOY_USER = 'ec2-user'
         SSH_KEY = '/var/lib/jenkins/.ssh/id_ed25519'
         HEALTH_URL = 'http://10.0.10.198/health'
+    }
     }
 
     stages {
